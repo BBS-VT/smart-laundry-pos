@@ -26,6 +26,12 @@ export default defineConfig(({ mode }) => {
               const password = env.WHATSAPP_API_PASSWORD || '';
               const auth = Buffer.from(`${username}:${password}`).toString('base64');
               proxyReq.setHeader('Authorization', `Basic ${auth}`);
+              // Cloudflare Access service token, when WhatsPoints is behind
+              // a Cloudflare Tunnel (see docs/WHATSPOINTS_DEPLOYMENT.md)
+              if (env.CF_ACCESS_CLIENT_ID && env.CF_ACCESS_CLIENT_SECRET) {
+                proxyReq.setHeader('CF-Access-Client-Id', env.CF_ACCESS_CLIENT_ID);
+                proxyReq.setHeader('CF-Access-Client-Secret', env.CF_ACCESS_CLIENT_SECRET);
+              }
             });
           }
         }
@@ -67,7 +73,7 @@ export default defineConfig(({ mode }) => {
   },
   test: {
     environment: 'node',
-    include: ['src/**/*.test.ts'],
+    include: ['src/**/*.test.ts', 'api/**/*.test.js'],
     setupFiles: ['src/test/setup.ts'],
   },
 }});

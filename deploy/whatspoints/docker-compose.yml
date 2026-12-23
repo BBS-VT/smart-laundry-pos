@@ -1,0 +1,49 @@
+# WhatsPoints behind a Cloudflare Tunnel - no ports published to the internet.
+# Full walkthrough: docs/WHATSPOINTS_DEPLOYMENT.md
+#
+#   cp env.example .env      # fill in the values
+#   docker compose up -d --build
+#
+# Run exactly ONE copy of this stack: each linked WhatsApp number holds one
+# live session, and two instances would fight over it.
+services:
+  whatspoints:
+    # Builds straight from the upstream repo. Pin a commit for repeatable
+    # deploys, e.g. ...whatspoints.git#<commit-sha>
+    build: https://github.com/fahrudina/whatspoints.git#main
+    restart: unless-stopped
+    environment:
+      API_HOST: localhost        # only reachable inside this stack
+      API_PORT: "8080"
+      API_USERNAME: ${API_USERNAME}
+      API_PASSWORD: ${API_PASSWORD}
+      SUPABASE_HOST: ${SUPABASE_HOST}
+      SUPABASE_PORT: ${SUPABASE_PORT:-6543}
+      SUPABASE_USER: ${SUPABASE_USER}
+      SUPABASE_PASSWORD: ${SUPABASE_PASSWORD}
+      SUPABASE_DB: ${SUPABASE_DB:-postgres}
+      SUPABASE_SSLMODE: ${SUPABASE_SSLMODE:-require}
+      WHATSAPP_LOG_LEVEL: ${WHATSAPP_LOG_LEVEL:-INFO}
+    volumes:
+      - whatsapp_data:/app/data
+    # Deliberately no "ports:" - nothing listens on the host.
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN}
+    # Shares whatspoints' network namespace, so the tunnel's origin is
+    # http://localhost:8080 even though WhatsPoints binds to localhost only.
+    network_mode: "service:whatspoints"
+    depends_on:
+      - whatspoints
+
+volumes:
+  whatsapp_data:

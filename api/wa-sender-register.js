@@ -1,5 +1,7 @@
 // Vercel serverless function for WhatsApp sender registration.
-// Proxies to the same WhatsPoints instance used by whatsapp-send.js.
+// Connection settings, Cloudflare Access headers, CORS and phone
+// normalisation live in api/_whatspoints.js. Proxies to the same
+// WhatsPoints instance used by whatsapp-send.js.
 //
 // Named outside the "whatsapp-*" prefix so it isn't swallowed by the
 // vite.config.ts dev proxy rule for '/api/whatsapp' (which rewrites to
@@ -10,14 +12,16 @@
 // routes) so it stays outside the service worker's cache-first GET handling
 // (public/sw.js), which would otherwise serve a stale "pending" status
 // forever once cached.
+import {
+  ACCESS_DENIED_ERROR,
+  applyCors,
+  callWhatsPoints,
+  getWhatsPointsConfig,
+  normalizePhone,
+} from './_whatspoints.js';
+
 export default async function handler(req, res) {
-  res.setHeader('Access-Control-Allow-Credentials', true);
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET,OPTIONS,PATCH,DELETE,POST,PUT');
-  res.setHeader(
-    'Access-Control-Allow-Headers',
-    'X-CSRF-Token, X-Requested-With, Accept, Accept-Version, Content-Length, Content-MD5, Content-Type, Date, X-Api-Version'
-  );
+  applyCors(req, res);
 
   if (req.method === 'OPTIONS') {
     res.status(200).end();
@@ -31,52 +35,20 @@ export default async function handler(req, res) {
     });
   }
 
-  const WHATSAPP_API_URL = process.env.WHATSAPP_API_URL;
-  const WHATSAPP_USERNAME = process.env.WHATSAPP_USERNAME || 'admin';
-  const WHATSAPP_PASSWORD = process.env.WHATSAPP_PASSWORD;
-
-  if (!WHATSAPP_API_URL || !WHATSAPP_PASSWORD) {
-    return res.status(500).json({
-      success: false,
-      error: 'WhatsApp API configuration incomplete',
-    });
+  const config = getWhatsPointsConfig();
+  if (!config.ok) {
+    return res.status(500).json({ success: false, error: config.error });
   }
 
-  const authHeader = `Basic ${Buffer.from(`${WHATSAPP_USERNAME}:${WHATSAPP_PASSWORD}`).toString('base64')}`;
-
-  const callWhatsPoints = async (path, options = {}) => {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 20000);
-    try {
-      const response = await fetch(`${WHATSAPP_API_URL}${path}`, {
-        ...options,
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: authHeader,
-          ...options.headers,
-        },
-        signal: controller.signal,
-      });
-      const text = await response.text();
-      let data;
-      try {
-        data = JSON.parse(text);
-      } catch {
-        data = null;
-      }
-      return { ok: response.ok, status: response.status, data, raw: text };
-    } finally {
-      clearTimeout(timeoutId);
+  // Wraps the shared client so a Cloudflare Access rejection surfaces as a
+  // clear configuration error instead of a generic upstream failure.
+  const whatsPoints = async (path, options) => {
+    const result = await callWhatsPoints(config, path, { timeoutMs: 20000, ...options });
+    if (result.accessDenied) {
+      console.error('WhatsApp sender registration:', ACCESS_DENIED_ERROR);
+      throw Object.assign(new Error(ACCESS_DENIED_ERROR), { accessDenied: true });
     }
-  };
-
-  // Mirrors WhatsAppClient.formatPhoneNumber (src/integrations/whatsapp/client.ts)
-  // so "check" comparisons line up regardless of how the client formatted input.
-  const normalizePhone = (phoneNumber, defaultCountryCode = '62') => {
-    const cleaned = String(phoneNumber || '').replace(/\D/g, '');
-    if (cleaned.startsWith(defaultCountryCode)) return cleaned;
-    if (cleaned.startsWith('0')) return `${defaultCountryCode}${cleaned.substring(1)}`;
-    return `${defaultCountryCode}${cleaned}`;
+    return result;
   };
 
   try {
@@ -84,7 +56,7 @@ export default async function handler(req, res) {
 
     switch (action) {
       case 'qr': {
-        const result = await callWhatsPoints('/api/register-sender-qr', {
+        const result = await whatsPoints('/api/register-sender-qr', {
           method: 'POST',
           body: JSON.stringify({}),
         });
@@ -109,7 +81,7 @@ export default async function handler(req, res) {
           return res.status(400).json({ success: false, error: 'phone_number is required' });
         }
         const normalized = normalizePhone(phoneNumber);
-        const result = await callWhatsPoints('/api/register-sender-code', {
+        const result = await whatsPoints('/api/register-sender-code', {
           method: 'POST',
           body: JSON.stringify({ phone_number: normalized }),
         });
@@ -134,7 +106,7 @@ export default async function handler(req, res) {
         if (!sessionId) {
           return res.status(400).json({ success: false, error: 'session_id is required' });
         }
-        const result = await callWhatsPoints(`/api/register-sender-status/${encodeURIComponent(sessionId)}`, {
+        const result = await whatsPoints(`/api/register-sender-status/${encodeURIComponent(sessionId)}`, {
           method: 'GET',
         });
         if (!result.data) {
@@ -159,7 +131,7 @@ export default async function handler(req, res) {
           return res.status(400).json({ success: false, error: 'phone_number is required' });
         }
         const normalized = normalizePhone(phoneNumber);
-        const result = await callWhatsPoints('/api/senders', { method: 'GET' });
+        const result = await whatsPoints('/api/senders', { method: 'GET' });
         if (!result.ok || !result.data) {
           return res.status(result.status || 500).json({
             success: false,
@@ -186,6 +158,9 @@ export default async function handler(req, res) {
     }
   } catch (error) {
     console.error('WhatsApp sender registration error:', error);
+    if (error && error.accessDenied) {
+      return res.status(502).json({ success: false, error: ACCESS_DENIED_ERROR });
+    }
     const isTimeout = error instanceof Error && error.name === 'AbortError';
     return res.status(isTimeout ? 504 : 500).json({
       success: false,
