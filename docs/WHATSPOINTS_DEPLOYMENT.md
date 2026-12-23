@@ -69,16 +69,22 @@ Without this step the tunnel hostname is public (Basic Auth only).
 
 On the host, copy `deploy/whatspoints/` from this repo, then:
 
+The image comes from the private `BBS-VT/whatspoints` repo. Its GitHub
+Actions publish `ghcr.io/bbs-vt/whatspoints:vX.Y.Z` on each version tag. The
+host needs read access to that private package: create a GitHub token
+(fine-grained or classic) with **read:packages** only, then:
+
 ```bash
+echo <token> | docker login ghcr.io -u <github-user> --password-stdin
 cd deploy/whatspoints
-cp env.example .env       # fill in Basic Auth, Supabase DB and tunnel token
-docker compose up -d --build
+cp env.example .env       # WHATSPOINTS_VERSION, Basic Auth, Supabase DB, tunnel token
+docker compose pull && docker compose up -d
 docker compose logs -f
 ```
 
 Notes:
-- The compose file builds from the upstream repo's `main` branch. Pin a
-  commit SHA (`...whatspoints.git#<sha>`) once you have a working version.
+- To upgrade or roll back, change `WHATSPOINTS_VERSION` in `.env`, then
+  `docker compose pull && docker compose up -d`.
 - WhatsPoints stores senders and sessions in Postgres (the `SUPABASE_*`
   settings). It can share this POS's Supabase project, but its own project
   keeps the two apart. Session data is also kept in the `whatsapp_data`
@@ -86,10 +92,10 @@ Notes:
 - **Sender registration over HTTP.** The POS calls
   `POST /api/register-sender-qr`, `POST /api/register-sender-code` and
   `GET /api/register-sender-status/:sessionId`. Upstream registers these in
-  `internal/presentation/router.go`, behind Basic Auth. They only exist when
-  the server is built through `NewRouterWithRegistration`, so smoke-test
-  them once after deploying (step 3 of `docs/WHATSAPP_GO_LIVE_PLAN.md`). If
-  they return 404, register numbers from the CLI instead:
+  `internal/presentation/router.go`, behind Basic Auth, and the default
+  multi-sender startup in `main.go` turns them on. Smoke-test them once
+  after deploying (step 2 of `docs/WHATSAPP_GO_LIVE_PLAN.md`). If they fail,
+  register numbers from the CLI instead:
   `docker compose exec whatspoints ./whatspoints -add-sender-code=+27821234567`.
 - WhatsPoints also serves unauthenticated web pages (`/`, `/dashboard`,
   `/register`). The Access application covers the whole hostname, so these

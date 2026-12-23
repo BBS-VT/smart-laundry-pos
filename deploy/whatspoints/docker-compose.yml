@@ -2,15 +2,16 @@
 # Full walkthrough: docs/WHATSPOINTS_DEPLOYMENT.md
 #
 #   cp env.example .env      # fill in the values
-#   docker compose up -d --build
+#   docker compose pull && docker compose up -d
 #
 # Run exactly ONE copy of this stack: each linked WhatsApp number holds one
 # live session, and two instances would fight over it.
 services:
   whatspoints:
-    # Builds straight from the upstream repo. Pin a commit for repeatable
-    # deploys, e.g. ...whatspoints.git#<commit-sha>
-    build: https://github.com/fahrudina/whatspoints.git#main
+    # Pinned image from the private BBS-VT/whatspoints repo (published by its
+    # GitHub Actions on each vX.Y.Z tag). Needs `docker login ghcr.io` on the
+    # host - see docs/WHATSPOINTS_DEPLOYMENT.md.
+    image: ghcr.io/bbs-vt/whatspoints:${WHATSPOINTS_VERSION:?set WHATSPOINTS_VERSION in .env}
     restart: unless-stopped
     environment:
       API_HOST: localhost        # only reachable inside this stack

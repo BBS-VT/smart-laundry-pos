@@ -8,54 +8,43 @@ first.
 
 | # | Work | Size | Blocks go-live |
 |---|---|---|---|
-| 1 | Fork and pin WhatsPoints | S | no |
+| 1 | Fork and pin WhatsPoints (done) | S | no |
 | 2 | Verify sender registration end to end | S | no |
 | 3 | Per-store country code | M | for non-Indonesian stores |
 | 4 | Server-side sessions; authorise the WhatsApp functions | L | **yes** |
 
 ---
 
-## 1. Fork and pin WhatsPoints
+## 1. Fork and pin WhatsPoints (done)
 
-**Problem:** `deploy/whatspoints/docker-compose.yml` builds upstream `main`.
-Any upstream push changes what you deploy, and upstream has no releases.
+- `BBS-VT/whatspoints`: a **private** copy of `fahrudina/whatspoints` (MIT,
+  `LICENSE` kept). It's a mirror, not a GitHub fork, because GitHub forks of
+  public repos can't be private. `UPSTREAM.md` there explains how to pull
+  upstream changes.
+- Its `.github/workflows/docker-publish.yml` publishes
+  `ghcr.io/bbs-vt/whatspoints:vX.Y.Z` on version tags.
+- `deploy/whatspoints/docker-compose.yml` uses that image, pinned with
+  `WHATSPOINTS_VERSION`.
 
-**Plan**
-1. Fork `fahrudina/whatspoints` into the organisation.
-2. In the fork, add a GitHub Actions workflow that builds the Dockerfile and
-   pushes `ghcr.io/<org>/whatspoints:<tag>` on every `v*` tag.
-3. Tag the commit you test against (`v0.1.0`).
-4. Change the compose file to use `image: ghcr.io/<org>/whatspoints:v0.1.0`
-   instead of `build:`. That gives faster deploys, the same bits every time,
-   and one-line rollback.
-5. Sync from upstream on purpose: merge `upstream/main` into a branch, test,
-   tag, then bump the tag in compose.
-
-The fork is also where WhatsPoints-side fixes from steps 2–3 land, and
-they can be offered back upstream as PRs.
+Remaining: merge the workflow PR, deploy and test, tag `v0.1.0`.
 
 ## 2. Verify sender registration end to end
 
-**Known:** upstream `internal/presentation/router.go` registers
+**Confirmed from source:** `main()` starts the multi-sender server
+(`api.NewAPIServerWithClientManager`), which registers
 `/api/register-sender-qr`, `/api/register-sender-code` and
-`/api/register-sender-status/:sessionId` behind Basic Auth. They only exist
-when the server is built with `NewRouterWithRegistration` (`api/server.go`).
+`/api/register-sender-status/:sessionId` behind Basic Auth. Sender IDs are
+the linked account's phone digits (`device.ID.User` in
+`whatsapp/client_manager.go`). So `from` = `stores.wa_sender_id`, which the
+POS formats as a phone number, is a match as long as the country code is
+right (step 3).
 
-**Plan**
-1. In the fork, confirm `main.go` uses the constructor that registers these
-   routes. If it doesn't, change it.
-2. After deploying, smoke-test through the tunnel with the service token:
-   `POST /api/register-sender-code` with a test number, then poll
-   `/api/register-sender-status/:sessionId`.
-3. Confirm the key format: `from` in `/api/send-message` is looked up as a
-   **sender ID** (`ClientManager.GetClient`). The POS sends
-   `stores.wa_sender_id`, then runs it through
-   `WhatsAppClient.formatPhoneNumber` in `src/integrations/whatsapp/service.ts`.
-   That's only correct while sender IDs are phone digits. Check what
-   `register-sender-status` returns as `sender_id` and whether `GetClient`
-   keys on the same value. If they differ, stop formatting `from`.
-4. Run through the store-settings UI (`WhatsAppSenderCard`) once for QR and
-   once for pairing code.
+**Remaining (after deploying):**
+1. Through the tunnel with the service token: `POST /api/register-sender-code`
+   with a test number, then poll `/api/register-sender-status/:sessionId`.
+2. Run through the store-settings UI (`WhatsAppSenderCard`) once for QR
+   and once for pairing code. Confirm `wa_sender_id` is saved and a test
+   order notification is sent from that number.
 
 ## 3. Per-store country code
 
